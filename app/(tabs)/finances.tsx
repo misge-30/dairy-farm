@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Alert, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { router } from 'expo-router';
 import { Btn, Card, Chips, DateField, Field, Muted, Row, SegmentedTabs } from '../../src/components/ui';
 import { useLoad } from '../../src/hooks/useLoad';
 import { FinanceType, finances, milkLogs } from '../../src/db/database';
@@ -10,7 +11,7 @@ import { RegularBuyers } from '../../src/components/RegularBuyers';
 import { useLanguage } from '../../src/context/LanguageContext';
 import { EXPENSE_CATEGORIES, canonicalExpenseCategory } from '../../src/constants/finance';
 
-type Period = 'week' | 'month' | 'last3' | 'all';
+type Period = 'today' | 'week' | 'month' | 'last3' | 'all';
 type FinanceTab = 'overview' | 'buyers' | 'history';
 const TABS: { value: FinanceTab; label: string }[] = [
   { value: 'overview', label: 'Overview' },
@@ -20,6 +21,7 @@ const TABS: { value: FinanceTab; label: string }[] = [
 const INCOME_CATEGORIES = ['Milk Sales', 'Other'];
 
 function rangeFor(period: Period, today: string) {
+  if (period === 'today') return { from: today, to: today };
   if (period === 'week') return { from: weekStart(today), to: today };
   if (period === 'month') return { from: monthStart(today), to: today };
   if (period === 'last3') return { from: addMonths(today, -2), to: today };
@@ -98,6 +100,7 @@ export default function FinanceScreen() {
       <SegmentedTabs options={TABS} value={tab} onChange={setTab} />
       <Chips<Period>
         options={[
+          { value: 'today', label: t('today') },
           { value: 'week', label: t('thisWeek') },
           { value: 'month', label: t('thisMonth') },
           { value: 'last3', label: t('last3Months') },
@@ -108,10 +111,11 @@ export default function FinanceScreen() {
       />
 
       <ScrollView contentContainerStyle={s.content} keyboardShouldPersistTaps="handled">
+        <Btn title={`📊 ${t('farmReports')}`} kind="secondary" onPress={() => router.push('/farm-report')} />
         {tab === 'overview' && (
           <>
             <Card>
-              <Muted>{t('monthNetProfit')}</Muted>
+              <Muted>{t('netProfit')}</Muted>
               <Text style={[s.netValue, { color: data?.summary.net && data.summary.net < 0 ? colors.expense : colors.primary }]}>{formatETB(data?.summary.net ?? 0)}</Text>
               <Row style={s.incomeExpense}>
                 <View style={s.flexMetric}><Muted>{t('income')}</Muted><Text style={s.smallValue}>{formatETB(data?.summary.income ?? 0)}</Text></View>

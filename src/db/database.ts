@@ -1,5 +1,5 @@
 import * as SQLite from 'expo-sqlite';
-import { aiSchedule } from '../utils/dates';
+import { aiSchedule, daysBetween } from '../utils/dates';
 
 /* -------------------------------------------------------------------------- */
 /*  Types                                                                     */
@@ -641,6 +641,159 @@ export const finances = {
     );
   },
 };
+
+export interface FarmReportCow {
+  cowId: number;
+  tagNumber: string;
+  name: string | null;
+  totalLiters: number;
+  averageDailyLiters: number;
+}
+
+export interface FarmReportData {
+  startDate: string;
+  endDate: string;
+  days: number;
+  production: {
+    totalLiters: number;
+    averagePerDay: number;
+    lactatingCowCount: number;
+    averagePerLactatingCowPerDay: number;
+    sessions: { morning: number; afternoon: number; evening: number };
+  };
+  accountability: { harvestedLiters: number; deliveredLiters: number; remainingLiters: number };
+  finance: {
+    buyerDeliveryRevenue: number;
+    cashMilkSales: number;
+    totalRevenue: number;
+    buyerPayments: number;
+    actualCashCollected: number;
+    totalExpenses: number;
+    netProfit: number;
+    productionCostPerLiter: number;
+    expensesByCategory: { category: string; total: number }[];
+  };
+  ranking: { top: FarmReportCow[]; bottom: FarmReportCow[] };
+  herd: { inseminations: number; calvings: number; healthTreatments: number };
+}
+
+/** Build an offline farm report from the local SQLite records for an inclusive date range. */
+export async function getFarmReportData(startDate: string, endDate: string): Promise<FarmReportData> {
+  if (startDate > endDate) throw new Error('The report start date must be before the end date.');
+  const db = await getDb();
+  const days = Math.max(1, daysBetween(startDate, endDate) + 1);
+  const [milk, sessionRows, buyerRows, cashSalesRow, buyerPaymentsRow, expenseRows, cowRows, eventRow, healthRow] = await Promise.all([
+    db.getFirstAsync<{ total: number | null }>(
+      'SELECT COALESCE(SUM(liters), 0) AS total FROM milk_logs WHERE date BETWEEN ? AND ?',
+      [startDate, endDate],
+    ),
+    db.getAllAsync<{ session: string; total: number }>(
+      `SELECT CASE WHEN session = 'morning' THEN 'morning'
+                   WHEN session IN ('afternoon', 'noon') THEN 'afternoon'
+                   ELSE 'evening' END AS session,
+              COALESCE(SUM(liters), 0) AS total
+       FROM milk_logs WHERE date BETWEEN ? AND ? GROUP BY session`,
+      [startDate, endDate],
+    ),
+    db.getFirstAsync<{ liters: number | null; revenue: number | null }>(
+      `SELECT COALESCE(SUM(CASE WHEN type = 'DELIVERY' THEN liters ELSE 0 END), 0) AS liters,
+              COALESCE(SUM(CASE WHEN type = 'DELIVERY' THEN total_etb ELSE 0 END), 0) AS revenue
+       FROM buyer_transactions WHERE date BETWEEN ? AND ?`,
+      [startDate, endDate],
+    ),
+    db.getFirstAsync<{ total: number | null }>(
+      `SELECT COALESCE(SUM(amount), 0) AS total FROM finances
+       WHERE type = 'income' AND lower(trim(category)) = 'milk sales'
+         AND (notes IS NULL OR notes NOT LIKE 'Regular buyer payment:%')
+         AND date BETWEEN ? AND ?`,
+      [startDate, endDate],
+    ),
+    db.getFirstAsync<{ total: number | null }>(
+      `SELECT COALESCE(SUM(total_etb), 0) AS total FROM buyer_transactions
+       WHERE type = 'PAYMENT' AND date BETWEEN ? AND ?`,
+      [startDate, endDate],
+    ),
+    db.getAllAsync<{ category: string; total: number }>(
+      `SELECT category, COALESCE(SUM(amount), 0) AS total FROM finances
+       WHERE type = 'expense' AND date BETWEEN ? AND ? GROUP BY category ORDER BY total DESC`,
+      [startDate, endDate],
+    ),
+    db.getAllAsync<{ cow_id: number; tag_number: string; name: string | null; liters: number }>(
+      `SELECT c.id AS cow_id, c.tag_number, c.name, COALESCE(SUM(m.liters), 0) AS liters
+       FROM cows c LEFT JOIN milk_logs m ON m.cow_id = c.id AND m.date BETWEEN ? AND ?
+       WHERE c.status = 'lactating' GROUP BY c.id ORDER BY liters DESC, c.tag_number`,
+      [startDate, endDate],
+    ),
+    db.getFirstAsync<{ inseminations: number | null; calvings: number | null }>(
+      `SELECT SUM(CASE WHEN event_type = 'insemination' THEN 1 ELSE 0 END) AS inseminations,
+              SUM(CASE WHEN event_type = 'calving' THEN 1 ELSE 0 END) AS calvings
+       FROM breeding_events WHERE event_date BETWEEN ? AND ?`,
+      [startDate, endDate],
+    ),
+    db.getFirstAsync<{ total: number | null }>(
+      'SELECT COUNT(*) AS total FROM health_records WHERE treatment_date BETWEEN ? AND ?',
+      [startDate, endDate],
+    ),
+  ]);
+
+  const totalLiters = milk?.total ?? 0;
+  const lactatingCowCount = cowRows.length;
+  const averagePerDay = totalLiters / days;
+  const averagePerCowPerDay = lactatingCowCount > 0 ? totalLiters / days / lactatingCowCount : 0;
+  const toRankedCow = (cow: (typeof cowRows)[number]): FarmReportCow => ({
+    cowId: cow.cow_id,
+    tagNumber: cow.tag_number,
+    name: cow.name,
+    totalLiters: cow.liters,
+    averageDailyLiters: cow.liters / days,
+  });
+  const ranked = cowRows.map(toRankedCow);
+  const cashMilkSales = cashSalesRow?.total ?? 0;
+  const buyerDeliveryRevenue = buyerRows?.revenue ?? 0;
+  const totalExpenses = expenseRows.reduce((sum, item) => sum + item.total, 0);
+  const buyerPayments = buyerPaymentsRow?.total ?? 0;
+
+  return {
+    startDate,
+    endDate,
+    days,
+    production: {
+      totalLiters,
+      averagePerDay,
+      lactatingCowCount,
+      averagePerLactatingCowPerDay: averagePerCowPerDay,
+      sessions: sessionRows.reduce((totals, row) => {
+        totals[row.session as keyof typeof totals] += row.total;
+        return totals;
+      }, { morning: 0, afternoon: 0, evening: 0 }),
+    },
+    accountability: {
+      harvestedLiters: totalLiters,
+      deliveredLiters: buyerRows?.liters ?? 0,
+      remainingLiters: totalLiters - (buyerRows?.liters ?? 0),
+    },
+    finance: {
+      buyerDeliveryRevenue,
+      cashMilkSales,
+      totalRevenue: buyerDeliveryRevenue + cashMilkSales,
+      buyerPayments,
+      actualCashCollected: buyerPayments + cashMilkSales,
+      totalExpenses,
+      netProfit: buyerDeliveryRevenue + cashMilkSales - totalExpenses,
+      productionCostPerLiter: totalLiters > 0 ? totalExpenses / totalLiters : 0,
+      expensesByCategory: expenseRows,
+    },
+    ranking: {
+      top: [...ranked].sort((a, b) => b.averageDailyLiters - a.averageDailyLiters || a.tagNumber.localeCompare(b.tagNumber)).slice(0, 3),
+      bottom: [...ranked].sort((a, b) => a.averageDailyLiters - b.averageDailyLiters || a.tagNumber.localeCompare(b.tagNumber)).slice(0, 3),
+    },
+    herd: {
+      inseminations: eventRow?.inseminations ?? 0,
+      calvings: eventRow?.calvings ?? 0,
+      healthTreatments: healthRow?.total ?? 0,
+    },
+  };
+}
 
 /* -------------------------------------------------------------------------- */
 /*  Regular milk buyers                                                       */

@@ -1,6 +1,6 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { router } from 'expo-router';
-import { Card, Muted, Row, Screen, SectionTitle, StatusBadge } from '../../src/components/ui';
+import { Btn, Card, Muted, Row, Screen, SectionTitle, StatusBadge } from '../../src/components/ui';
 import { useLoad } from '../../src/hooks/useLoad';
 import { breedingEvents, buyers, cows, finances, healthRecords, milkLogs } from '../../src/db/database';
 import { monthStart, toISODate } from '../../src/utils/dates';
@@ -67,6 +67,7 @@ export default function DashboardScreen() {
           <QuickAction title={`+ ${t('logMilk')}`} icon="🥛" onPress={() => router.push('/milk')} />
           <QuickAction title={`+ ${t('logExpense')}`} icon="💸" onPress={() => router.push('/finances')} />
         </Row>
+        <Btn title={`📊 ${t('farmReports')}`} kind="secondary" onPress={() => router.push('/farm-report')} />
       </View>
     </Screen>
   );
